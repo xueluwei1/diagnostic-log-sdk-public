@@ -1,15 +1,48 @@
 # Diagnostic Log SDK
 
-Android diagnostic log uploader and Gradle integration plugin. The public library and plugin contain no receiver identity, CA certificate or encrypted receiver configuration.
+[中文说明](README.zh-CN.md)
 
-## JitPack modules
+An Android diagnostic uploader and Gradle plugin. The SDK contains no personal receiver CA, encrypted receiver configuration, signing key or token. Each app supplies its own receiver inputs in its private repository.
 
-The JitPack repository publishes `com.github.xueluwei1.diagnostic-log-sdk-public:gradle-plugin:<version>` and `com.github.xueluwei1.diagnostic-log-sdk-public:diagnostic-log-sdk:<version>`. Apply plugin ID `androidx.mtest.diagnostics` to internal builds only; it adds the matching SDK module. Java/Kotlin package names remain `androidx.mtest.diagnostics`.
+## Modules
 
-## Application-owned receiver inputs
+JitPack publishes these modules under `com.github.xueluwei1.diagnostic-log-sdk-public`:
 
-Each private app supplies `diagnostics/receiver-ca.pem` and `diagnostics/receiver-config.enc` at its root. The first is the receiver CA public certificate. The second is the encrypted receiver configuration, sealed to the app release signing certificate; cloud non-Bundle release builds decrypt it using the existing signing key. Paths may be overridden with Gradle properties `diagnosticCaFile` and `diagnosticEnvelopeFile`. Never publish receiver inputs, signing private keys or plaintext tokens in a public repository.
+- `gradle-plugin:v1.0.0`: plugin ID `androidx.mtest.diagnostics`.
+- `diagnostic-log-sdk:v1.0.0`: runtime library, added by the plugin to non-Bundle builds.
 
-Local non-Bundle builds use the app-supplied CA and the local receiver identity at `~/.diagnostic-log/diagnostic_receiver`. The plugin also accepts an optional private `DiagnosticReceiver.properties` override. Its `encryptDiagnosticReceiverConfig` task creates an encrypted configuration from that override with `-PdiagnosticRecipientCertificate=/path/to/release-cert.pem`.
+Kotlin and Java package names remain `androidx.mtest.diagnostics`. The host app needs Android API 26+ and a compatible Android Gradle Plugin.
 
-The host app connects its Debug page to the generated uploader, and supplies `FbLogger`, `FileEncryption` and a temporary encrypted log. Bundle builds must exclude the plugin classpath, plugin and non-Bundle sources using the host app's build conditions. See `receiver/README.md` for the optional local service.
+## App integration
+
+Add `https://jitpack.io` to both the app buildscript and runtime repository scopes. These can be configured centrally in `settings.gradle`; they do not require GitHub or JitPack credentials for this public package. Existing company mirrors must proxy public JitPack artifacts.
+
+```groovy
+// settings.gradle: plugin classpath and App runtime have separate repository scopes.
+def addDiagnosticRepository = { repos ->
+    repos.maven {
+        name = 'DiagnosticJitPack'
+        url = uri('https://jitpack.io')
+        content { includeGroup 'com.github.xueluwei1.diagnostic-log-sdk-public' }
+    }
+}
+gradle.beforeProject { target ->
+    if (target.path == ':app') {
+        addDiagnosticRepository(target.buildscript.repositories)
+        addDiagnosticRepository(target.repositories)
+    }
+}
+```
+
+Declare the plugin's `gradle-plugin` module on the app buildscript classpath and conditionally apply `androidx.mtest.diagnostics` only to non-Bundle builds. Make the same Bundle decision for the plugin classpath, non-Bundle source sets and Debug entry. The host app calls its generated `utils.diagnostics.DiagnosticLogUploader` from its internal Debug screen. It supplies its existing FbLogger/FileEncryption implementation and a temporary encrypted log file.
+
+The app's private repository supplies:
+
+- `diagnostics/receiver-ca.pem`: the receiver's public CA certificate.
+- `diagnostics/receiver-config.enc`: receiver configuration encrypted for the app's release signing certificate.
+
+Paths can be overridden with Gradle properties `diagnosticCaFile` and `diagnosticEnvelopeFile`. Do not commit the CA private key, signing private key or plaintext receiver token. A non-Bundle cloud Release requires a matching signing private key and encrypted configuration; a missing input fails clearly. Local builds use the app-supplied CA and local receiver identity by default. To create an encrypted configuration from an app-owned private `DiagnosticReceiver.properties`, run `encryptDiagnosticReceiverConfig` with `-PdiagnosticRecipientCertificate=/path/to/release-certificate.pem`; an alternate plaintext input can be passed as `-PdiagnosticLocalConfig=/path/to/config.properties`.
+
+A Google Play Bundle must not include the diagnostic plugin's runtime SDK, generated uploader, non-Bundle sources or diagnostic CA. Verify the app's actual Bundle build conditions and runtime dependency graph. The public plugin itself never packages the receiver inputs into its own artifact.
+
+See [receiver setup](receiver/README.md) for the optional local service.
