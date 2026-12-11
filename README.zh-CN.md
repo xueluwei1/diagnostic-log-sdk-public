@@ -15,7 +15,7 @@ Kotlin、Java 包名仍为 `androidx.mtest.diagnostics`。宿主 App 需支持 A
 
 ## App 接入
 
-在 App 的构建脚本和运行依赖两个仓库范围中配置 `https://jitpack.io`，可以统一写在 `settings.gradle`。公开包不需要 GitHub 或 JitPack 的 `credentials`；如果项目使用公司镜像，镜像需代理公开 JitPack 构件。
+在根项目构建脚本和 App 运行依赖两个仓库范围中配置 `https://jitpack.io`，可以统一写在 `settings.gradle`。公开包不需要 GitHub 或 JitPack 的 `credentials`；如果项目使用公司镜像，镜像需代理公开 JitPack 构件。
 
 ```groovy
 // settings.gradle：插件 classpath 与 App 运行时依赖分属两个仓库范围。
@@ -27,40 +27,26 @@ def addDiagnosticRepository = { repos ->
     }
 }
 gradle.beforeProject { target ->
-    if (target.path == ':app') {
+    if (target.path == ':') {
         addDiagnosticRepository(target.buildscript.repositories)
+    } else if (target.path == ':app') {
         addDiagnosticRepository(target.repositories)
     }
 }
 ```
 
-在 App 的 buildscript classpath 声明 `gradle-plugin` 模块，只在非 Bundle 构建时应用 `androidx.mtest.diagnostics`。插件 classpath、非 Bundle 源码和 Debug 入口必须使用一致的分包条件。App 的内部 Debug 页面调用生成的 `utils.diagnostics.DiagnosticLogUploader`，并提供既有 FbLogger/FileEncryption 实现和临时加密日志文件。
+在根项目的 buildscript classpath 声明 `gradle-plugin` 模块，只在非 Bundle 构建时应用 `androidx.mtest.diagnostics`。插件 classpath、非 Bundle 源码和 Debug 入口必须使用一致的分包条件。App 的内部 Debug 页面调用生成的 `utils.diagnostics.DiagnosticLogUploader`，并提供既有 FbLogger/FileEncryption 实现和临时加密日志文件。
 
 ```groovy
-// 根 build.gradle：若项目已有 Bundle 标记，复用并完善现有逻辑。
-allprojects {
-    ext {
-        bundleFile = rootProject.file('bundle.txt')
-        isBundleFileExist = bundleFile.exists() || gradle.startParameter.taskNames.any {
-            it.tokenize(':').last().toLowerCase(java.util.Locale.ROOT).startsWith('bundle')
-        }
-    }
-}
-```
-
-```groovy
-// app/build.gradle：在 plugins 块之前使用相同的 Bundle 条件。
+// 根 build.gradle：添加到已有的 buildscript dependencies 块。
 buildscript {
     dependencies {
-        def bundleBuild = rootProject.file('bundle.txt').exists() || gradle.startParameter.taskNames.any {
-            it.tokenize(':').last().toLowerCase(java.util.Locale.ROOT).startsWith('bundle')
-        }
-        if (!bundleBuild) {
+        if (!rootProject.file('bundle.txt').exists()) {
             classpath 'com.github.xueluwei1.diagnostic-log-sdk-public:gradle-plugin:v1.0.0'
         }
     }
 }
-// 在既有 plugins 块和 com.android.application 之后应用：
+// app/build.gradle：在 plugins 块之后应用。
 if (!isBundleFileExist) { apply plugin: 'androidx.mtest.diagnostics' }
 ```
 

@@ -15,7 +15,7 @@ Kotlin and Java package names remain `androidx.mtest.diagnostics`. The host app 
 
 ## App integration
 
-Add `https://jitpack.io` to both the app buildscript and runtime repository scopes. These can be configured centrally in `settings.gradle`; they do not require GitHub or JitPack credentials for this public package. Existing company mirrors must proxy public JitPack artifacts.
+Add `https://jitpack.io` to the root buildscript and app runtime repository scopes. These can be configured centrally in `settings.gradle`; they do not require GitHub or JitPack credentials for this public package. Existing company mirrors must proxy public JitPack artifacts.
 
 ```groovy
 // settings.gradle: plugin classpath and App runtime have separate repository scopes.
@@ -27,40 +27,26 @@ def addDiagnosticRepository = { repos ->
     }
 }
 gradle.beforeProject { target ->
-    if (target.path == ':app') {
+    if (target.path == ':') {
         addDiagnosticRepository(target.buildscript.repositories)
+    } else if (target.path == ':app') {
         addDiagnosticRepository(target.repositories)
     }
 }
 ```
 
-Declare the plugin's `gradle-plugin` module on the app buildscript classpath and conditionally apply `androidx.mtest.diagnostics` only to non-Bundle builds. Make the same Bundle decision for the plugin classpath, non-Bundle source sets and Debug entry. The host app calls its generated `utils.diagnostics.DiagnosticLogUploader` from its internal Debug screen. It supplies its existing FbLogger/FileEncryption implementation and a temporary encrypted log file.
+Declare the plugin's `gradle-plugin` module on the root buildscript classpath and conditionally apply `androidx.mtest.diagnostics` only to non-Bundle builds. Make the same Bundle decision for the plugin classpath, non-Bundle source sets and Debug entry. The host app calls its generated `utils.diagnostics.DiagnosticLogUploader` from its internal Debug screen. It supplies its existing FbLogger/FileEncryption implementation and a temporary encrypted log file.
 
 ```groovy
-// Root build.gradle: reuse the app's existing Bundle flag if it already has one.
-allprojects {
-    ext {
-        bundleFile = rootProject.file('bundle.txt')
-        isBundleFileExist = bundleFile.exists() || gradle.startParameter.taskNames.any {
-            it.tokenize(':').last().toLowerCase(java.util.Locale.ROOT).startsWith('bundle')
-        }
-    }
-}
-```
-
-```groovy
-// app/build.gradle: keep the same Bundle condition before declaring the plugins block.
+// Root build.gradle: add to the existing buildscript dependencies block.
 buildscript {
     dependencies {
-        def bundleBuild = rootProject.file('bundle.txt').exists() || gradle.startParameter.taskNames.any {
-            it.tokenize(':').last().toLowerCase(java.util.Locale.ROOT).startsWith('bundle')
-        }
-        if (!bundleBuild) {
+        if (!rootProject.file('bundle.txt').exists()) {
             classpath 'com.github.xueluwei1.diagnostic-log-sdk-public:gradle-plugin:v1.0.0'
         }
     }
 }
-// After the existing plugins block and com.android.application:
+// app/build.gradle: after the plugins block.
 if (!isBundleFileExist) { apply plugin: 'androidx.mtest.diagnostics' }
 ```
 
