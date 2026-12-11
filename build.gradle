@@ -3,7 +3,7 @@ plugins {
     id 'maven-publish'
 }
 group = 'com.github.xueluwei1.diagnostic-log-sdk-public'
-version = System.getenv('VERSION') ?: 'v1.0.0'
+version = System.getenv('VERSION') ?: 'v1.0.1'
 android {
     namespace 'androidx.mtest.diagnostics'
     compileSdk 34

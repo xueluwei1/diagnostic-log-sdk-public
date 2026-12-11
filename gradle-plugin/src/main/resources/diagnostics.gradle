@@ -3,17 +3,10 @@ import groovy.json.JsonSlurper
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
-import java.security.KeyStore
 import java.security.MessageDigest
-import java.security.PrivateKey
 import java.security.SecureRandom
 import javax.crypto.Cipher
-import java.security.cert.CertificateFactory
-import java.security.interfaces.RSAKey
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.OAEPParameterSpec
-import javax.crypto.spec.PSource
-import java.security.spec.MGF1ParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.tasks.OutputDirectory
@@ -33,90 +26,44 @@ if (!rootProject.file('bundle.txt').exists()) {
     def envelopeFile = rootProject.file(providers.gradleProperty('diagnosticEnvelopeFile').getOrElse('diagnostics/receiver-config.enc'))
     if (!caFile.isFile()) throw new GradleException('Diagnostic CA missing: supply diagnostics/receiver-ca.pem or set diagnosticCaFile.')
     byte[] sharedCa = caFile.bytes
-    byte[] sharedEnvelope = envelopeFile.isFile() ? envelopeFile.bytes : new byte[0]
     def uploaderTemplate = project.ext.sharedDiagnosticUploader as String
-    byte[] magic = 'S2DIAG2\n'.getBytes(StandardCharsets.US_ASCII)
-    byte[] purpose = 'speedometer2/diagnostic-receiver/config/v2'.getBytes(StandardCharsets.UTF_8)
-    def oaep = new OAEPParameterSpec('SHA-256', 'MGF1', MGF1ParameterSpec.SHA256,
-            new PSource.PSpecified(purpose))
-    def fingerprintOf = { certificate -> MessageDigest.getInstance('SHA-256').digest(certificate.encoded) }
-
-    // Cloud Build already opens this keystore for the normal APK signing step.
-    def openSigningKey = {
-        def signing = android.signingConfigs.findByName('release')
-        if (!signing?.storeFile?.isFile() || !signing.storePassword || !signing.keyAlias || !signing.keyPassword) {
-            throw new GradleException('The Release keystore is required to open DiagnosticReceiver.properties.enc.')
-        }
-        def store = KeyStore.getInstance(signing.storeFile, signing.storePassword.toCharArray())
-        def certificate = store.getCertificate(signing.keyAlias)
-        def privateKey = store.getKey(signing.keyAlias, signing.keyPassword.toCharArray())
-        if (!(privateKey instanceof PrivateKey && privateKey instanceof RSAKey) || certificate == null) {
-            throw new GradleException('The Release signing alias does not contain an RSA key pair.')
-        }
-        [privateKey: privateKey, certificate: certificate]
+    byte[] magic = 'DIAGPKG1'.getBytes(StandardCharsets.US_ASCII)
+    def packageName = {
+        def value = android.defaultConfig.applicationId
+        if (!(value instanceof String) || !value.trim()) throw new GradleException('App applicationId is required for diagnostic configuration.')
+        value
     }
-    def seal = { byte[] plaintext, certificate ->
-        def publicKey = certificate.publicKey
-        if (!(publicKey instanceof RSAKey) || publicKey.modulus.bitLength() < 2048) {
-            throw new GradleException('Use an RSA signing certificate of at least 2048 bits.')
-        }
-        byte[] fingerprint = fingerprintOf(certificate)
-        byte[] key = new byte[32]
+    def packageKey = {
+        MessageDigest.getInstance('SHA-256').digest(('drojian/diagnostic-config/v1:' + packageName()).getBytes(StandardCharsets.UTF_8))
+    }
+    def seal = { byte[] plaintext ->
+        byte[] key = packageKey()
         byte[] nonce = new byte[12]
-        def random = new SecureRandom()
-        random.nextBytes(key)
-        random.nextBytes(nonce)
+        new SecureRandom().nextBytes(nonce)
         try {
-            def rsa = Cipher.getInstance('RSA/ECB/OAEPPadding')
-            rsa.init(Cipher.ENCRYPT_MODE, publicKey, oaep)
-            byte[] wrappedKey = rsa.doFinal(key)
             def cipher = Cipher.getInstance('AES/GCM/NoPadding')
             cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, 'AES'), new GCMParameterSpec(128, nonce))
-            cipher.updateAAD(purpose)
-            cipher.updateAAD(fingerprint)
-            def output = new ByteArrayOutputStream()
-            [magic, fingerprint, wrappedKey, nonce, cipher.doFinal(plaintext)].each { output.write((byte[]) it) }
-            output.toByteArray()
-        } finally {
-            Arrays.fill(key, (byte) 0)
-        }
+            cipher.updateAAD(magic)
+            byte[] ciphertext = cipher.doFinal(plaintext)
+            ByteBuffer.allocate(magic.length + nonce.length + ciphertext.length).put(magic).put(nonce).put(ciphertext).array()
+        } finally { Arrays.fill(key, (byte) 0) }
     }
-    def unseal = { byte[] envelope, signing ->
-        int wrappedKeySize = (signing.privateKey.modulus.bitLength() + 7).intdiv(8)
-        if (envelope.length < magic.length + 32 + wrappedKeySize + 12 + 16 || envelope.length > 65536) {
-            throw new GradleException('Invalid receiver configuration envelope.')
+    def unseal = { byte[] envelope ->
+        if (envelope.length < magic.length + 12 + 16 || envelope.length > 65536 ||
+                !Arrays.equals(Arrays.copyOfRange(envelope, 0, magic.length), magic)) {
+            throw new GradleException('Invalid diagnostic configuration; run :app:prepareDiagnosticReceiverConfig on the receiver computer.')
         }
-        def input = ByteBuffer.wrap(envelope)
-        byte[] header = new byte[magic.length]
-        byte[] fingerprint = new byte[32]
-        input.get(header)
-        if (!Arrays.equals(header, magic)) throw new GradleException('Unsupported receiver configuration envelope.')
-        input.get(fingerprint)
-        if (!MessageDigest.isEqual(fingerprint, fingerprintOf(signing.certificate))) {
-            throw new GradleException('Receiver configuration was sealed for a different Release signing certificate.')
-        }
-        byte[] wrappedKey = new byte[wrappedKeySize]
-        byte[] nonce = new byte[12]
-        input.get(wrappedKey)
-        input.get(nonce)
-        byte[] ciphertext = new byte[input.remaining()]
-        input.get(ciphertext)
-        byte[] key = null
+        byte[] key = packageKey()
         try {
-            def rsa = Cipher.getInstance('RSA/ECB/OAEPPadding')
-            rsa.init(Cipher.DECRYPT_MODE, signing.privateKey, oaep)
-            key = rsa.doFinal(wrappedKey)
-            if (key.length != 32) throw new GradleException('Invalid receiver configuration key.')
+            byte[] nonce = Arrays.copyOfRange(envelope, magic.length, magic.length + 12)
+            byte[] ciphertext = Arrays.copyOfRange(envelope, magic.length + 12, envelope.length)
             def cipher = Cipher.getInstance('AES/GCM/NoPadding')
             cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, 'AES'), new GCMParameterSpec(128, nonce))
-            cipher.updateAAD(purpose)
-            cipher.updateAAD(fingerprint)
+            cipher.updateAAD(magic)
             cipher.doFinal(ciphertext)
         } catch (GeneralSecurityException error) {
-            throw new GradleException('Could not authenticate DiagnosticReceiver.properties.enc.', error)
-        } finally {
-            if (key != null) Arrays.fill(key, (byte) 0)
-        }
+            throw new GradleException('Diagnostic configuration does not match this applicationId; regenerate it on the receiver computer.', error)
+        } finally { Arrays.fill(key, (byte) 0) }
     }
     def valuesFrom = { byte[] bytes ->
         def properties = new Properties()
@@ -129,30 +76,46 @@ if (!rootProject.file('bundle.txt').exists()) {
         if (!(id ==~ /[0-9a-f]{32}/) || url != "https://diag-${id}.local" ||
                 !(token ==~ /[A-Za-z0-9_-]{32,128}/) || type != '_diagnosticlog._tcp.' ||
                 properties.getProperty('ca_sha256', '') != fingerprint) {
-            throw new GradleException('Receiver configuration is incomplete or the CA mismatches. Check DiagnosticReceiver.properties.enc and diagnostic_receiver_ca.pem.')
+            throw new GradleException('Receiver configuration is incomplete or the CA mismatches. Check the receiver configuration and CA certificate.')
         }
         [URL: url, RECEIVER_ID: id, TOKEN: token, SERVICE_TYPE: type]
     }
-    def recipientPath = providers.gradleProperty('diagnosticRecipientCertificate')
-    def encryptConfig = tasks.register('encryptDiagnosticReceiverConfig') {
-        inputs.file(localConfig)
-        inputs.property('sharedCaFingerprint', MessageDigest.getInstance('SHA-256').digest(sharedCa).encodeHex().toString())
-        inputs.files(recipientPath.map { rootProject.file(it) })
-        outputs.file(rootProject.file('DiagnosticReceiver.properties.enc'))
+    def readLocalReceiver = {
+        if (localConfig.isFile()) return localConfig.bytes
+        def identityFile = new File(receiverHome, 'identity.json')
+        def tokenFile = new File(receiverHome, 'token')
+        if (!identityFile.isFile() || !tokenFile.isFile()) return null
+        def serviceCa = new File(receiverHome, 'tls/ca.crt')
+        if (!serviceCa.isFile() || !MessageDigest.isEqual(MessageDigest.getInstance('SHA-256').digest(serviceCa.bytes),
+                MessageDigest.getInstance('SHA-256').digest(sharedCa))) {
+            throw new GradleException('App diagnostic CA does not match the local receiver CA.')
+        }
+        def identity = new JsonSlurper().parse(identityFile)
+        def props = new Properties()
+        props.setProperty('url', 'https://' + identity.hostname)
+        props.setProperty('receiver_id', identity.receiver_id as String)
+        props.setProperty('token', tokenFile.text.trim())
+        props.setProperty('service_type', '_diagnosticlog._tcp.')
+        props.setProperty('ca_sha256', MessageDigest.getInstance('SHA-256').digest(sharedCa).encodeHex().toString())
+        def bytes = new ByteArrayOutputStream()
+        props.store(bytes, null)
+        bytes.toByteArray()
+    }
+    def prepareConfig = tasks.register('prepareDiagnosticReceiverConfig') {
+        inputs.files(providers.provider {
+            [localConfig, new File(receiverHome, 'identity.json'), new File(receiverHome, 'token'), new File(receiverHome, 'tls/ca.crt')].findAll { it.isFile() }
+        })
+        inputs.file(caFile)
+        inputs.property('applicationId', providers.provider { packageName() })
+        outputs.file(envelopeFile)
         doLast {
-            if (!recipientPath.isPresent()) {
-                throw new GradleException('Pass -PdiagnosticRecipientCertificate=/path/to/release-signing-cert.pem.')
-            }
-            def certificate = rootProject.file(recipientPath.get()).withInputStream {
-                CertificateFactory.getInstance('X.509').generateCertificate(it)
-            }
-            byte[] plaintext = localConfig.bytes
+            byte[] plaintext = readLocalReceiver()
+            if (plaintext == null) throw new GradleException('Local diagnostic receiver configuration is unavailable.')
             try {
                 valuesFrom(plaintext)
-                rootProject.file('DiagnosticReceiver.properties.enc').bytes = seal(plaintext, certificate)
-            } finally {
-                Arrays.fill(plaintext, (byte) 0)
-            }
+                envelopeFile.parentFile.mkdirs()
+                envelopeFile.bytes = seal(plaintext)
+            } finally { Arrays.fill(plaintext, (byte) 0) }
         }
     }
     androidComponents.onVariants(androidComponents.selector().all()) { variant ->
@@ -166,34 +129,22 @@ if (!rootProject.file('bundle.txt').exists()) {
         def generateConfig = tasks.register("generate${variant.name.capitalize()}DiagnosticReceiverConfig", GenerateDiagnosticReceiverConfig) {
             sourceOutput.set(generatedSource)
             assetOutput.set(layout.buildDirectory.dir("generated/diagnosticReceiver/${variant.name}/assets"))
-            mustRunAfter(encryptConfig)
+            mustRunAfter(prepareConfig)
             inputs.property('requireSealedConfig', requireSealedConfig)
+            inputs.property('applicationId', providers.provider { packageName() })
             inputs.property('sharedCaFingerprint', MessageDigest.getInstance('SHA-256').digest(sharedCa).encodeHex().toString())
-            inputs.property('sharedEnvelopeFingerprint', MessageDigest.getInstance('SHA-256').digest(sharedEnvelope).encodeHex().toString())
             inputs.property('uploaderTemplate', uploaderTemplate)
             inputs.files(providers.provider {
                 if (!requireSealedConfig) return [localConfig, new File(receiverHome, 'identity.json'), new File(receiverHome, 'token')].findAll { it.isFile() }
-                def store = android.signingConfigs.findByName('release')?.storeFile
-                [rootProject.file('keystore.properties'), store].findAll { it?.isFile() }
+                [envelopeFile].findAll { it.isFile() }
             })
             doLast {
                 byte[] plaintext = null
                 if (requireSealedConfig) {
                     if (!envelopeFile.isFile()) throw new GradleException('Cloud diagnostic configuration missing: supply diagnostics/receiver-config.enc or set diagnosticEnvelopeFile.')
-                    plaintext = unseal(sharedEnvelope, openSigningKey())
-                } else if (localConfig.isFile()) {
-                    plaintext = localConfig.bytes
-                } else if (new File(receiverHome, 'identity.json').isFile() && new File(receiverHome, 'token').isFile()) {
-                    def identity = new JsonSlurper().parse(new File(receiverHome, 'identity.json'))
-                    def props = new Properties()
-                    props.setProperty('url', 'https://' + identity.hostname)
-                    props.setProperty('receiver_id', identity.receiver_id as String)
-                    props.setProperty('token', new File(receiverHome, 'token').text.trim())
-                    props.setProperty('service_type', '_diagnosticlog._tcp.')
-                    props.setProperty('ca_sha256', MessageDigest.getInstance('SHA-256').digest(sharedCa).encodeHex().toString())
-                    def bytes = new ByteArrayOutputStream()
-                    props.store(bytes, null)
-                    plaintext = bytes.toByteArray()
+                    plaintext = unseal(envelopeFile.bytes)
+                } else {
+                    plaintext = readLocalReceiver()
                 }
 
                 def values = [URL: '', RECEIVER_ID: '', TOKEN: '', SERVICE_TYPE: '']

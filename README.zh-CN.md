@@ -8,8 +8,8 @@ Android 诊断日志上传库及 Gradle 插件。公开 SDK 不包含个人接�
 
 JitPack 在 `com.github.xueluwei1.diagnostic-log-sdk-public` 下发布：
 
-- `gradle-plugin:v1.0.0`：插件 ID 为 `androidx.mtest.diagnostics`。
-- `diagnostic-log-sdk:v1.0.0`：运行库，由插件在非 Bundle 构建时自动添加。
+- `gradle-plugin:v1.0.1`：插件 ID 为 `androidx.mtest.diagnostics`。
+- `diagnostic-log-sdk:v1.0.1`：运行库，由插件在非 Bundle 构建时自动添加。
 
 Kotlin、Java 包名仍为 `androidx.mtest.diagnostics`。宿主 App 需支持 Android API 26 及以上，并使用兼容的 Android Gradle Plugin。
 
@@ -42,7 +42,7 @@ gradle.beforeProject { target ->
 buildscript {
     dependencies {
         if (!rootProject.file('bundle.txt').exists()) {
-            classpath 'com.github.xueluwei1.diagnostic-log-sdk-public:gradle-plugin:v1.0.0'
+            classpath 'com.github.xueluwei1.diagnostic-log-sdk-public:gradle-plugin:v1.0.1'
         }
     }
 }
@@ -53,11 +53,11 @@ if (!isBundleFileExist) { apply plugin: 'androidx.mtest.diagnostics' }
 App 的私有仓库提供：
 
 - `diagnostics/receiver-ca.pem`：接收服务的 CA 公钥证书。
-- `diagnostics/receiver-config.enc`：使用该 App Release 签名证书加密的接收配置。
+- `diagnostics/receiver-config.enc`：由 App 包名派生密钥并使用随机 IV 生成的接收配置，与 App 签名无关。
 
-可通过 Gradle 属性 `diagnosticCaFile` 和 `diagnosticEnvelopeFile` 修改路径。不要提交 CA 私钥、签名私钥或明文接收令牌。非 Bundle 云端 Release 必须具有匹配的签名私钥和加密配置，缺失时构建会明确失败；本地构建默认读取 App 提供的 CA 和电脑上的接收服务身份。
+首次接入时，将本机接收服务的 CA 公钥证书放入上述路径，然后执行 `./gradlew :app:prepareDiagnosticReceiverConfig`；任务自动读取本机接收服务身份及令牌，生成该 App 的配置，不需要填写签名信息。也可以通过 `diagnosticCaFile`、`diagnosticEnvelopeFile` 和 `diagnosticLocalConfig` 指定输入输出路径。云端非 Bundle Release 读取 App 自己的配置；包名不匹配或配置缺失时会失败。
 
-如需从 App 自己的私有 `DiagnosticReceiver.properties` 生成加密配置，执行 `encryptDiagnosticReceiverConfig` 并传入 `-PdiagnosticRecipientCertificate=/签名公钥证书路径`；也可以用 `-PdiagnosticLocalConfig=/明文配置路径` 指定明文输入。
+包名是公开信息，这种派生只用于内网配置混淆，不提供机密性。不要提交 CA 私钥、签名私钥或明文接收令牌；发送的日志文件仍由 App 的 `FileEncryption` 加密并经 HTTPS 传输，与接收配置的混淆处理无关。
 
 Google Play Bundle 不应包含诊断运行库、生成的上传代码、非 Bundle 源码或诊断 CA。应核对 App 实际的 Bundle 分流条件和运行时依赖；公开插件包本身不会携带接收端配置。
 
