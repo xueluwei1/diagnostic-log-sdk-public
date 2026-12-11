@@ -36,6 +36,34 @@ gradle.beforeProject { target ->
 
 在 App 的 buildscript classpath 声明 `gradle-plugin` 模块，只在非 Bundle 构建时应用 `androidx.mtest.diagnostics`。插件 classpath、非 Bundle 源码和 Debug 入口必须使用一致的分包条件。App 的内部 Debug 页面调用生成的 `utils.diagnostics.DiagnosticLogUploader`，并提供既有 FbLogger/FileEncryption 实现和临时加密日志文件。
 
+```groovy
+// Root build.gradle: reuse the app's existing Bundle flag if it already has one.
+allprojects {
+    ext {
+        bundleFile = rootProject.file('bundle.txt')
+        isBundleFileExist = bundleFile.exists() || gradle.startParameter.taskNames.any {
+            it.tokenize(':').last().toLowerCase(java.util.Locale.ROOT).startsWith('bundle')
+        }
+    }
+}
+```
+
+```groovy
+// app/build.gradle: keep the same Bundle condition before declaring the plugins block.
+buildscript {
+    dependencies {
+        def bundleBuild = rootProject.file('bundle.txt').exists() || gradle.startParameter.taskNames.any {
+            it.tokenize(':').last().toLowerCase(java.util.Locale.ROOT).startsWith('bundle')
+        }
+        if (!bundleBuild) {
+            classpath 'com.github.xueluwei1.diagnostic-log-sdk-public:gradle-plugin:v1.0.0'
+        }
+    }
+}
+// After the existing plugins block and com.android.application:
+if (!isBundleFileExist) { apply plugin: 'androidx.mtest.diagnostics' }
+```
+
 App 的私有仓库提供：
 
 - `diagnostics/receiver-ca.pem`：接收服务的 CA 公钥证书。
