@@ -1,0 +1,24 @@
+plugins {
+    id 'groovy'
+    id 'java-gradle-plugin'
+    id 'maven-publish'
+}
+group = 'com.github.xueluwei1.diagnostic-log-sdk-public'
+version = System.getenv('VERSION') ?: 'v1.0.0'
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+repositories { google(); mavenCentral() }
+dependencies { compileOnly 'com.android.tools.build:gradle-api:9.2.1' }
+gradlePlugin {
+    plugins {
+        diagnosticReceiver {
+            id = 'androidx.mtest.diagnostics'
+            implementationClass = 'androidx.mtest.diagnostics.DiagnosticReceiverPlugin'
+        }
+    }
+}
+processResources {
+    filesMatching('diagnostic-sdk-coordinate.txt') { expand(sdkVersion: project.version) }
+}

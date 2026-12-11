@@ -1,0 +1,1 @@
+com.github.xueluwei1.diagnostic-log-sdk-public:diagnostic-log-sdk:${sdkVersion}

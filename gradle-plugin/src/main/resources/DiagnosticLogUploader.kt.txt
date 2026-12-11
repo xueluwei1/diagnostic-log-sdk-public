@@ -1,0 +1,53 @@
+package __DIAGNOSTIC_PACKAGE__
+
+import android.content.Context
+import com.google.fb.FbLogger
+import com.google.fb.FileEncryption
+import androidx.mtest.diagnostics.DiagnosticLogClient
+import androidx.mtest.diagnostics.ReceiverConfig
+import java.io.File
+
+/** Shared FbLogger adapter generated for internal builds. */
+object DiagnosticLogUploader {
+    private fun config() = ReceiverConfig(
+        url = DiagnosticReceiverConfig.URL,
+        receiverId = DiagnosticReceiverConfig.RECEIVER_ID,
+        token = DiagnosticReceiverConfig.TOKEN,
+        serviceType = DiagnosticReceiverConfig.SERVICE_TYPE,
+        appId = "diagnostic-log"
+    )
+    val configured: Boolean get() = config().configured
+
+    suspend fun upload(context: Context, bugIds: List<String>, profile: String): String =
+        DiagnosticLogClient.upload(context, config(), bugIds, { createEncryptedLog(context, profile) }) {
+            FbLogger.log(it)
+        }
+
+    private fun createEncryptedLog(context: Context, profile: String): File {
+        val directory = File(context.cacheDir, "diagnostic_shares").apply { mkdirs() }
+        directory.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86_400_000L }
+            ?.forEach { it.delete() }
+        val plain = File.createTempFile("diagnostic_", ".tmp", directory)
+        val encrypted = File(directory, "diagnostic_${System.currentTimeMillis()}.log")
+        try {
+            val source = File(context.cacheDir, "feedback_temp.log")
+            check(source.isFile) { "FbLogger 文件尚未生成" }
+            plain.outputStream().buffered().use { output ->
+                source.inputStream().use { it.copyTo(output) }
+                output.write("\n".toByteArray(Charsets.UTF_8))
+                output.write(profile.toByteArray(Charsets.UTF_8))
+            }
+            if (FileEncryption.encryptFile(plain, encrypted) == null || encrypted.length() == 0L) {
+                encrypted.delete()
+                error("诊断日志加密失败")
+            }
+            check(encrypted.length() <= 20L * 1024 * 1024) { "诊断日志超过接收端 20 MB 限制" }
+            return encrypted
+        } catch (error: Exception) {
+            encrypted.delete()
+            throw error
+        } finally {
+            plain.delete()
+        }
+    }
+}
